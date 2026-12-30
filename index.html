@@ -38,7 +38,7 @@ color:#00111c;font-weight:bold;cursor:pointer
 button.secondary{background:#243550;color:white;border:1px solid #3a5275}
 button.green{background:linear-gradient(120deg,#00e59b,#00b9a5)}
 button.red{background:#572438;color:white}
-button:disabled{opacity:.4}
+button:disabled{opacity:.4;cursor:not-allowed}
 input,select{
 width:100%;padding:11px;border-radius:9px;
 border:1px solid #344965;background:#0a1424;color:white
@@ -62,10 +62,10 @@ border-radius:9px;color:var(--muted);font-size:13px;overflow-wrap:anywhere
 .stat span{font-size:10px;color:var(--muted)}
 .trip{padding:12px;border-bottom:1px solid #263752;font-size:13px}
 .trip b{color:var(--cyan)}
-.preview{max-width:420px;margin:auto}
+.preview{max-width:380px;margin:14px auto 0}
 canvas{width:100%;display:block;background:#071321;border-radius:13px;border:1px solid #2c4566}
 .progress{height:7px;background:#263752;border-radius:20px;overflow:hidden;margin-top:10px}
-.progress div{height:100%;width:0;background:var(--cyan)}
+.progress div{height:100%;width:0;background:var(--cyan);transition:width .1s linear}
 footer{text-align:center;padding:20px;color:#71839d;font-size:11px}
 footer strong{color:#a7b8d0}
 </style>
@@ -85,9 +85,8 @@ footer strong{color:#a7b8d0}
 <h2>01 · Import Google Timeline</h2>
 
 <p class="small">
-Download your Google Maps Timeline using Google Takeout.
+Download your Google Maps Timeline using Google Takeout or your phone's Timeline export.
 Then select the downloaded JSON or ZIP file.
-Direct Google Timeline API connection is not publicly available.
 </p>
 
 <div class="actions">
@@ -160,7 +159,7 @@ ZIP import requires an internet connection to load its ZIP library.
 <button class="red" onclick="clearRecords()">DELETE ALL RECORDS</button>
 </div>
 
-<div id="tripList" style="margin-top:12px">
+<div id="tripList" style="margin-top:12px;max-height:280px;overflow-y:auto">
 <div class="small">No travel records loaded.</div>
 </div>
 </section>
@@ -171,7 +170,7 @@ ZIP import requires an internet connection to load its ZIP library.
 <div class="grid">
 <div>
 <label>VIDEO TITLE</label>
-<input id="videoTitle" value="MY TRAVEL JOURNEY">
+<input id="videoTitle" value="MY TRAVEL JOURNEY" oninput="renderPreview()">
 </div>
 <div>
 <label>VIDEO DURATION</label>
@@ -185,8 +184,8 @@ ZIP import requires an internet connection to load its ZIP library.
 </div>
 
 <div class="actions">
-<button class="green" onclick="startVideo()">GENERATE VIDEO</button>
-<button class="secondary" onclick="stopVideo()">STOP</button>
+<button class="green" id="generateBtn" onclick="startVideo()">GENERATE VIDEO</button>
+<button class="secondary" id="stopBtn" disabled onclick="stopVideo()">STOP</button>
 </div>
 
 <div class="progress"><div id="videoProgress"></div></div>
@@ -228,15 +227,16 @@ let videoRunning=false;
 let videoStartedAt=0;
 let videoDurationMs=30000;
 let lastVideoBlob=null;
+let lastVideoExt="webm";
 
 const $=id=>document.getElementById(id);
 
 function openGoogleExport(){
-window.open("https://support.google.com/maps/answer/14169818?hl=en","_blank");
+window.open("https://support.google.com/maps/answer/14169818?hl=en-US","_blank");
 }
 
-// FILE PICKER
 function chooseFile(){
+$("fileInput").value="";
 $("fileInput").click();
 }
 
@@ -251,7 +251,6 @@ $("fileName").textContent="Selected: "+file.name+
 await processSelectedFile(file);
 });
 
-// DRAG AND DROP
 const dropzone=$("dropzone");
 
 dropzone.addEventListener("dragover",e=>{
@@ -271,7 +270,8 @@ const file=e.dataTransfer.files?.[0];
 if(!file)return;
 
 selectedFile=file;
-$("fileName").textContent="Selected: "+file.name;
+$("fileName").textContent="Selected: "+file.name+
+" · "+(file.size/1024).toFixed(1)+" KB";
 await processSelectedFile(file);
 });
 
@@ -282,7 +282,13 @@ type==="error"?"#ff7794":
 type==="success"?"#00e59b":"#91a2bd";
 }
 
-// IMPORTANT FILE READING FIX
+function setVideoStatus(message,type="normal"){
+$("videoStatus").textContent=message;
+$("videoStatus").style.color=
+type==="error"?"#ff7794":
+type==="success"?"#00e59b":"#91a2bd";
+}
+
 async function processSelectedFile(file){
 const btn=$("importBtn");
 btn.disabled=true;
@@ -292,69 +298,52 @@ setStatus("Reading file: "+file.name);
 
 let parsed;
 const name=file.name.toLowerCase();
-
-// Read immediately from the fresh file object
 const buffer=await file.arrayBuffer();
 
 if(name.endsWith(".json")){
 const text=new TextDecoder("utf-8").decode(buffer);
 parsed=JSON.parse(text);
-
 }else if(name.endsWith(".zip")){
-
 if(typeof JSZip==="undefined"){
 throw new Error("ZIP library unavailable. Connect to internet and try again.");
 }
-
 const zip=await JSZip.loadAsync(buffer);
-
 const jsonFiles=Object.values(zip.files).filter(f=>
 !f.dir&&f.name.toLowerCase().endsWith(".json")
 );
-
 if(!jsonFiles.length){
 throw new Error("No JSON file found inside ZIP.");
 }
-
 const best=jsonFiles.find(f=>
 /timeline|semantic|location history/i.test(f.name)
 )||jsonFiles[0];
-
 const text=await best.async("string");
 parsed=JSON.parse(text);
-
 }else{
 throw new Error("Unsupported file. Select JSON or ZIP.");
 }
 
-let extracted=extractRecords(parsed);
+const extracted=extractRecords(parsed);
 
 if(!extracted.length){
 throw new Error("No location records found. Check your Google Timeline export format.");
 }
 
 records=mergeRecords(records,extracted);
-
 await dbSave(records);
 
 populateYears();
 updateDashboard();
 
-setStatus(
-"SUCCESS! Imported "+extracted.length+" location records.",
-"success"
-);
-
+setStatus("SUCCESS! Imported "+extracted.length+" location records.","success");
 }catch(error){
 console.error(error);
 setStatus("Import failed: "+error.message,"error");
-
 }finally{
 btn.disabled=false;
 }
 }
 
-// DATE HELPERS
 function parseDate(value){
 if(value===undefined||value===null||value==="")return null;
 
@@ -393,14 +382,14 @@ return findDate(obj.duration);
 return null;
 }
 
-// LOCATION HELPERS
 function parseLatLngString(value){
 if(typeof value!=="string")return null;
-
 const m=value.match(/geo:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i);
-if(!m)return null;
+if(m)return {lat:Number(m[1]),lng:Number(m[2])};
 
-return {lat:Number(m[1]),lng:Number(m[2])};
+const m2=value.match(/(-?\d+(?:\.\d+)?)\s*°?\s*,\s*(-?\d+(?:\.\d+)?)\s*°?/);
+if(m2)return {lat:Number(m2[1]),lng:Number(m2[2])};
+return null;
 }
 
 function getPoint(obj){
@@ -411,16 +400,15 @@ const a=Number(obj[0]),b=Number(obj[1]);
 if(Math.abs(a)<=90&&Math.abs(b)<=180)return {lat:a,lng:b};
 }
 
+if(typeof obj==="string"){
+return parseLatLngString(obj);
+}
+
 if(typeof obj!=="object")return null;
 
 if(obj.latLng){
-if(typeof obj.latLng==="string"){
-const p=parseLatLngString(obj.latLng);
-if(p)return p;
-}else{
 const p=getPoint(obj.latLng);
 if(p)return p;
-}
 }
 
 for(const key of ["placeLocation","location","point","startLocation","endLocation"]){
@@ -462,7 +450,6 @@ label:String(label||"Location")
 });
 }
 
-// GOOGLE TIMELINE PARSER
 function extractRecords(data){
 const output=[];
 const visited=new WeakSet();
@@ -471,88 +458,54 @@ function walk(obj){
 if(!obj||typeof obj!=="object"||visited.has(obj))return;
 visited.add(obj);
 
-// Legacy Google Timeline
 if(Array.isArray(obj.timelineObjects)){
 for(const item of obj.timelineObjects){
-
 if(item.placeVisit){
 const visit=item.placeVisit;
 const loc=visit.location||visit;
 const date=findDate(visit.duration)||findDate(visit);
-
-addRecord(output,loc,date,
-loc.name||loc.address||"Visited place");
+addRecord(output,loc,date,loc.name||loc.address||"Visited place");
 }
-
 if(item.activitySegment){
 const seg=item.activitySegment;
 const date=findDate(seg);
-
-addRecord(output,seg.startLocation,
-seg.duration?.startTimestampMs||seg.startTimestampMs||date,
-"Journey start");
-
-addRecord(output,seg.endLocation,
-seg.duration?.endTimestampMs||seg.endTimestampMs||date,
-"Journey end");
-
+addRecord(output,seg.startLocation,seg.duration?.startTimestampMs||seg.startTimestampMs||date,"Journey start");
+addRecord(output,seg.endLocation,seg.duration?.endTimestampMs||seg.endTimestampMs||date,"Journey end");
 const points=seg.simplifiedRawPath?.points||[];
-
 points.forEach(p=>{
-addRecord(output,p,
-p.timestampMs||p.timestamp||p.time,
-"Route");
+addRecord(output,p,p.timestampMs||p.timestamp||p.time,"Route");
 });
 }
 }
 }
 
-// Newer Google Timeline
 if(Array.isArray(obj.semanticSegments)){
 for(const seg of obj.semanticSegments){
-
 const start=parseDate(seg.startTime);
 const end=parseDate(seg.endTime);
 
 if(seg.visit){
 const visit=seg.visit;
 const candidate=visit.topCandidate||{};
-const place=candidate.placeLocation||
-candidate.place||
-visit.placeLocation;
-
-addRecord(output,place,start,
-candidate.placeName||"Visited place");
+const place=candidate.placeLocation||candidate.place||visit.placeLocation;
+addRecord(output,place,start,candidate.placeName||"Visited place");
 }
-
 if(seg.activity){
 const activity=seg.activity;
-
-addRecord(output,
-seg.startLocation||activity.startLocation,
-start,"Journey start");
-
-addRecord(output,
-seg.endLocation||activity.endLocation,
-end||start,"Journey end");
+addRecord(output,seg.startLocation||activity.startLocation,start,"Journey start");
+addRecord(output,seg.endLocation||activity.endLocation,end||start,"Journey end");
 }
-
 if(Array.isArray(seg.timelinePath)){
 seg.timelinePath.forEach(item=>{
-addRecord(output,item.point||item,
-item.time||item.timestamp||start,
-"Route");
+addRecord(output,item.point||item,item.time||item.timestamp||start,"Route");
 });
 }
 }
 }
 
-// Generic location arrays
 if(Array.isArray(obj.locations)){
 obj.locations.forEach(item=>{
-addRecord(output,item,
-item.timestamp||item.timestampMs||item.time,
-item.name||"Location");
+addRecord(output,item,item.timestamp||item.timestampMs||item.time,item.name||"Location");
 });
 }
 
@@ -564,7 +517,6 @@ if(value&&typeof value==="object")walk(value);
 walk(data);
 
 const unique=new Map();
-
 output.forEach(r=>{
 const key=[r.time,r.lat.toFixed(6),r.lng.toFixed(6)].join("|");
 unique.set(key,r);
@@ -575,27 +527,22 @@ return [...unique.values()].sort((a,b)=>a.time-b.time);
 
 function mergeRecords(oldData,newData){
 const map=new Map();
-
 [...oldData,...newData].forEach(r=>{
 const key=[r.time,r.lat.toFixed(6),r.lng.toFixed(6)].join("|");
 map.set(key,r);
 });
-
 return [...map.values()].sort((a,b)=>a.time-b.time);
 }
 
-// DATABASE
 function openDatabase(){
 return new Promise((resolve,reject)=>{
 const request=indexedDB.open("NEXORA_TRAVEL_TIMELINE",1);
-
 request.onupgradeneeded=()=>{
 const db=request.result;
 if(!db.objectStoreNames.contains("records")){
 db.createObjectStore("records");
 }
 };
-
 request.onsuccess=()=>resolve(request.result);
 request.onerror=()=>reject(request.error);
 });
@@ -603,7 +550,6 @@ request.onerror=()=>reject(request.error);
 
 async function dbSave(data){
 const db=await openDatabase();
-
 return new Promise((resolve,reject)=>{
 const tx=db.transaction("records","readwrite");
 tx.objectStore("records").put(data,"timeline");
@@ -615,7 +561,6 @@ tx.onerror=()=>reject(tx.error);
 async function dbLoad(){
 try{
 const db=await openDatabase();
-
 return await new Promise((resolve,reject)=>{
 const tx=db.transaction("records","readonly");
 const req=tx.objectStore("records").get("timeline");
@@ -629,7 +574,6 @@ return [];
 
 async function dbClear(){
 const db=await openDatabase();
-
 return new Promise((resolve,reject)=>{
 const tx=db.transaction("records","readwrite");
 tx.objectStore("records").delete("timeline");
@@ -643,7 +587,6 @@ if(!records.length){
 setStatus("No records available to save.","error");
 return;
 }
-
 try{
 await dbSave(records);
 setStatus("Records saved successfully on this device.","success");
@@ -652,45 +595,38 @@ setStatus("Save failed: "+e.message,"error");
 }
 }
 
-// DASHBOARD
 function populateYears(){
 const select=$("yearSelect");
 const old=select.value;
-
-const years=[...new Set(records.map(r=>
-new Date(r.time).getFullYear()
-))].sort((a,b)=>b-a);
-
+const years=[...new Set(records.map(r=>new Date(r.time).getFullYear()))].sort((a,b)=>b-a);
 select.innerHTML='<option value="all">All years</option>';
-
 years.forEach(y=>{
 const op=document.createElement("option");
 op.value=y;
 op.textContent=y;
 select.appendChild(op);
 });
-
 if(years.includes(Number(old)))select.value=old;
 }
 
 function distanceKm(a,b){
 const rad=x=>x*Math.PI/180;
 const R=6371;
-
 const dLat=rad(b.lat-a.lat);
 const dLng=rad(b.lng-a.lng);
-
 const x=Math.sin(dLat/2)**2+
 Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*
 Math.sin(dLng/2)**2;
-
 return 2*R*Math.atan2(Math.sqrt(x),Math.sqrt(1-x));
 }
 
 function calculateDistance(data){
 let total=0;
 for(let i=1;i<data.length;i++){
-total+=distanceKm(data[i-1],data[i]);
+const d=distanceKm(data[i-1],data[i]);
+if(d>=0.02&&d<=1500){
+total+=d;
+}
 }
 return total;
 }
@@ -705,9 +641,7 @@ return (year==="all"||d.getFullYear()===Number(year))&&
 (month==="all"||d.getMonth()+1===Number(month));
 });
 
-const days=new Set(filteredRecords.map(r=>
-new Date(r.time).toDateString()
-));
+const days=new Set(filteredRecords.map(r=>new Date(r.time).toDateString()));
 
 $("totalPlaces").textContent=filteredRecords.length;
 $("totalDays").textContent=days.size;
@@ -723,7 +657,6 @@ return;
 }
 
 const grouped={};
-
 filteredRecords.forEach(r=>{
 const date=new Date(r.time).toLocaleDateString();
 if(!grouped[date])grouped[date]=[];
@@ -733,11 +666,9 @@ grouped[date].push(r);
 Object.entries(grouped).reverse().forEach(([date,items])=>{
 const div=document.createElement("div");
 div.className="trip";
-
 div.innerHTML="<b>"+escapeHTML(date)+"</b><br>"+
 items.length+" location points · "+
 calculateDistance(items).toFixed(1)+" km estimated";
-
 list.appendChild(div);
 });
 
@@ -750,7 +681,6 @@ return String(value).replace(/[&<>"']/g,c=>({
 })[c]);
 }
 
-// BACKUP EXPORT
 function downloadBlob(blob,name){
 const url=URL.createObjectURL(blob);
 const a=document.createElement("a");
@@ -763,71 +693,366 @@ setTimeout(()=>URL.revokeObjectURL(url),3000);
 }
 
 function exportBackup(){
-if(!records.length)return alert("No records to export.");
-
+if(!records.length){
+setStatus("No records to export.","error");
+return;
+}
 const blob=new Blob([
 JSON.stringify({app:"NEXORA TRAVEL TIMELINE",records},null,2)
 ],{type:"application/json"});
-
 downloadBlob(blob,"NEXORA_Travel_Timeline_Backup.json");
+setStatus("Backup JSON exported.","success");
 }
 
 function exportCSV(){
-if(!filteredRecords.length)return alert("No records to export.");
-
+if(!filteredRecords.length){
+setStatus("No records to export.","error");
+return;
+}
 const rows=[
 ["Date","Time","Latitude","Longitude","Label"],
 ...filteredRecords.map(r=>{
 const d=new Date(r.time);
-return [
-d.toLocaleDateString(),
-d.toLocaleTimeString(),
-r.lat,r.lng,r.label
-];
+return [d.toLocaleDateString(),d.toLocaleTimeString(),r.lat,r.lng,r.label];
 })
 ];
-
 const csv=rows.map(row=>
 row.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")
 ).join("\n");
-
-downloadBlob(new Blob([csv],{type:"text/csv"}),
+downloadBlob(new Blob([csv],{type:"text/csv;charset=utf-8"}),
 "NEXORA_Travel_Timeline.csv");
+setStatus("CSV exported.","success");
 }
 
 async function clearRecords(){
 if(!confirm("Delete all saved travel records?"))return;
-
 records=[];
 filteredRecords=[];
 await dbClear();
-
 populateYears();
 updateDashboard();
 setStatus("All records deleted.");
 }
 
 // VIDEO RENDERING
+function projectPoints(data,box){
+let minLat=Infinity,maxLat=-Infinity,minLng=Infinity,maxLng=-Infinity;
+data.forEach(p=>{
+if(p.lat<minLat)minLat=p.lat;
+if(p.lat>maxLat)maxLat=p.lat;
+if(p.lng<minLng)minLng=p.lng;
+if(p.lng>maxLng)maxLng=p.lng;
+});
+
+const latSpan=Math.max(maxLat-minLat,0.01);
+const lngSpan=Math.max(maxLng-minLng,0.01);
+const scale=Math.min(box.w/lngSpan,box.h/latSpan)*0.84;
+const cx=(minLng+maxLng)/2;
+const cy=(minLat+maxLat)/2;
+
+return data.map(p=>({
+x:box.x+box.w/2+(p.lng-cx)*scale,
+y:box.y+box.h/2-(p.lat-cy)*scale,
+time:p.time,
+label:p.label
+}));
+}
+
 function drawMap(ctx,data,progress){
 const W=720,H=1280;
 
-ctx.fillStyle="#071321";
+const bg=ctx.createLinearGradient(0,0,0,H);
+bg.addColorStop(0,"#0d1d36");
+bg.addColorStop(0.55,"#071321");
+bg.addColorStop(1,"#040912");
+ctx.fillStyle=bg;
 ctx.fillRect(0,0,W,H);
 
-// Background stars
-for(let i=0;i<95;i++){
+// Subtle grid
+ctx.strokeStyle="rgba(0,229,255,0.05)";
+ctx.lineWidth=1;
+for(let x=0;x<W;x+=60){
+ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();
+}
+for(let y=0;y<H;y+=60){
+ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();
+}
+
+// Stars
+for(let i=0;i<90;i++){
 const x=(i*137)%W;
 const y=(i*251)%H;
-
-ctx.fillStyle="rgba(120,210,255,"+(.2+(i%5)/10)+")";
+const twinkle=0.18+0.25*Math.sin(progress*Math.PI*6+i);
+ctx.fillStyle="rgba(160,220,255,"+twinkle.toFixed(2)+")";
 ctx.beginPath();
-ctx.arc(x,y,(i%3)+1,0,Math.PI*2);
+ctx.arc(x,y,(i%2)+1,0,Math.PI*2);
 ctx.fill();
 }
 
-// Decorative Sri Lanka-inspired silhouette
-ctx.save();
-ctx.translate(0,100);
+// Header title
+const title=($("videoTitle").value||"MY TRAVEL JOURNEY").toUpperCase();
+ctx.textAlign="center";
+ctx.fillStyle="#00e5ff";
+ctx.font="bold 16px Arial, sans-serif";
+ctx.fillText("NEXORA CREATIVE STUDIO",W/2,95);
 
-const island=[
-[340,230],[390,
+ctx.fillStyle="#eef5ff";
+ctx.font="bold 40px Arial, sans-serif";
+ctx.fillText(title.slice(0,26),W/2,150);
+
+// Map frame
+const box={x:50,y:210,w:W-100,h:760};
+ctx.fillStyle="rgba(11,22,39,0.75)";
+ctx.strokeStyle="rgba(0,229,255,0.28)";
+ctx.lineWidth=2;
+ctx.beginPath();
+ctx.roundRect(box.x,box.y,box.w,box.h,24);
+ctx.fill();
+ctx.stroke();
+
+if(!data.length){
+ctx.fillStyle="#91a2bd";
+ctx.font="22px Arial, sans-serif";
+ctx.fillText("Import a Timeline file to preview",W/2,box.y+box.h/2);
+return;
+}
+
+const pts=projectPoints(data,box);
+const count=Math.max(1,Math.min(pts.length,Math.floor(progress*pts.length)));
+const drawn=pts.slice(0,count);
+const current=drawn[drawn.length-1];
+
+// Full faint route preview
+if(pts.length>1){
+ctx.strokeStyle="rgba(145,162,189,0.18)";
+ctx.lineWidth=3;
+ctx.beginPath();
+ctx.moveTo(pts[0].x,pts[0].y);
+for(let i=1;i<pts.length;i++)ctx.lineTo(pts[i].x,pts[i].y);
+ctx.stroke();
+}
+
+// Animated glowing route
+if(drawn.length>1){
+ctx.save();
+ctx.shadowColor="#00e5ff";
+ctx.shadowBlur=16;
+ctx.strokeStyle="#00e5ff";
+ctx.lineWidth=5;
+ctx.lineJoin="round";
+ctx.lineCap="round";
+ctx.beginPath();
+ctx.moveTo(drawn[0].x,drawn[0].y);
+for(let i=1;i<drawn.length;i++)ctx.lineTo(drawn[i].x,drawn[i].y);
+ctx.stroke();
+ctx.restore();
+}
+
+// Current point pulse
+const pulse=14+Math.sin(progress*Math.PI*20)*5;
+ctx.fillStyle="rgba(0,229,155,0.28)";
+ctx.beginPath();
+ctx.arc(current.x,current.y,pulse,0,Math.PI*2);
+ctx.fill();
+
+ctx.fillStyle="#00e59b";
+ctx.beginPath();
+ctx.arc(current.x,current.y,7,0,Math.PI*2);
+ctx.fill();
+
+// Current date & label
+const currentDate=new Date(current.time).toLocaleDateString(undefined,{
+year:"numeric",month:"short",day:"numeric"
+});
+ctx.fillStyle="#00e59b";
+ctx.font="bold 26px Arial, sans-serif";
+ctx.fillText(currentDate,W/2,1035);
+
+ctx.fillStyle="#eef5ff";
+ctx.font="20px Arial, sans-serif";
+ctx.fillText((current.label||"Location").slice(0,36),W/2,1072);
+
+// Live distance & points footer
+const dist=calculateDistance(data.slice(0,count)).toFixed(1);
+ctx.fillStyle="rgba(11,22,39,0.85)";
+ctx.strokeStyle="#263752";
+ctx.lineWidth=2;
+ctx.beginPath();
+ctx.roundRect(70,1110,W-140,100,18);
+ctx.fill();
+ctx.stroke();
+
+ctx.fillStyle="#00e5ff";
+ctx.font="bold 30px Arial, sans-serif";
+ctx.fillText(dist+" km",W/2-130,1158);
+ctx.fillText(count+"/"+pts.length,W/2+130,1158);
+
+ctx.fillStyle="#91a2bd";
+ctx.font="14px Arial, sans-serif";
+ctx.fillText("EST. DISTANCE",W/2-130,1185);
+ctx.fillText("LOCATIONS",W/2+130,1185);
+}
+
+function renderPreview(){
+const canvas=$("videoCanvas");
+const ctx=canvas.getContext("2d");
+drawMap(ctx,filteredRecords,1);
+}
+
+function pickMimeType(){
+const candidates=[
+"video/mp4;codecs=avc1.42E01E",
+"video/mp4",
+"video/webm;codecs=vp9",
+"video/webm;codecs=vp8",
+"video/webm"
+];
+if(typeof MediaRecorder==="undefined")return "";
+return candidates.find(t=>MediaRecorder.isTypeSupported(t))||"";
+}
+
+function startAmbientAudio(stream){
+try{
+const AudioCtx=window.AudioContext||window.webkitAudioContext;
+if(!AudioCtx)return;
+audioContext=new AudioCtx();
+const osc=audioContext.createOscillator();
+const gain=audioContext.createGain();
+const dest=audioContext.createMediaStreamDestination();
+osc.type="sine";
+osc.frequency.value=110;
+gain.gain.value=0.025;
+osc.connect(gain);
+gain.connect(dest);
+osc.start();
+audioOscillator=osc;
+dest.stream.getAudioTracks().forEach(t=>stream.addTrack(t));
+}catch(e){
+console.warn("Audio skipped:",e);
+}
+}
+
+function stopAmbientAudio(){
+try{
+if(audioOscillator){audioOscillator.stop();audioOscillator=null;}
+if(audioContext){audioContext.close();audioContext=null;}
+}catch(e){}
+}
+
+function startVideo(){
+if(videoRunning)return;
+if(!filteredRecords.length){
+setVideoStatus("Import a Timeline file first before generating video.","error");
+return;
+}
+
+const canvas=$("videoCanvas");
+if(!canvas.captureStream||typeof MediaRecorder==="undefined"){
+setVideoStatus("Your browser does not support video recording. Use updated Chrome.","error");
+return;
+}
+
+const ctx=canvas.getContext("2d");
+videoDurationMs=Number($("duration").value)*1000;
+recordedChunks=[];
+lastVideoBlob=null;
+$("downloadVideo").disabled=true;
+$("generateBtn").disabled=true;
+$("stopBtn").disabled=false;
+$("videoProgress").style.width="0%";
+
+const stream=canvas.captureStream(30);
+startAmbientAudio(stream);
+
+const mimeType=pickMimeType();
+lastVideoExt=mimeType.includes("mp4")?"mp4":"webm";
+
+try{
+recorder=mimeType?
+new MediaRecorder(stream,{mimeType,videoBitsPerSecond:4000000}):
+new MediaRecorder(stream);
+}catch(e){
+stopAmbientAudio();
+$("generateBtn").disabled=false;
+$("stopBtn").disabled=true;
+setVideoStatus("Could not start recorder: "+e.message,"error");
+return;
+}
+
+recorder.ondataavailable=e=>{
+if(e.data&&e.data.size>0)recordedChunks.push(e.data);
+};
+
+recorder.onstop=()=>{
+stopAmbientAudio();
+if(recordedChunks.length){
+lastVideoBlob=new Blob(recordedChunks,{type:recorder.mimeType||"video/"+lastVideoExt});
+$("downloadVideo").disabled=false;
+setVideoStatus("Video ready! ("+(lastVideoBlob.size/1024/1024).toFixed(2)+" MB · "+lastVideoExt.toUpperCase()+")","success");
+}else{
+setVideoStatus("No video data recorded.","error");
+}
+$("generateBtn").disabled=false;
+$("stopBtn").disabled=true;
+videoRunning=false;
+};
+
+videoRunning=true;
+videoStartedAt=performance.now();
+recorder.start(250);
+setVideoStatus("Recording "+lastVideoExt.toUpperCase()+" video... Keep this tab open.");
+
+function frame(now){
+if(!videoRunning)return;
+const elapsed=now-videoStartedAt;
+const progress=Math.min(1,elapsed/videoDurationMs);
+drawMap(ctx,filteredRecords,progress);
+$("videoProgress").style.width=(progress*100).toFixed(1)+"%";
+
+if(progress>=1){
+stopVideo();
+return;
+}
+animationFrame=requestAnimationFrame(frame);
+}
+
+animationFrame=requestAnimationFrame(frame);
+}
+
+function stopVideo(){
+if(animationFrame){
+cancelAnimationFrame(animationFrame);
+animationFrame=null;
+}
+videoRunning=false;
+if(recorder&&recorder.state!=="inactive"){
+recorder.stop();
+}else{
+stopAmbientAudio();
+$("generateBtn").disabled=false;
+$("stopBtn").disabled=true;
+}
+}
+
+function downloadRecordedVideo(){
+if(!lastVideoBlob){
+setVideoStatus("Generate a video first.","error");
+return;
+}
+const title=($("videoTitle").value||"NEXORA_Travel").replace(/[^a-z0-9_-]+/gi,"_");
+downloadBlob(lastVideoBlob,title+"."+lastVideoExt);
+}
+
+// INIT
+(async function init(){
+records=await dbLoad();
+populateYears();
+updateDashboard();
+if(records.length){
+setStatus("Loaded "+records.length+" saved records from this device.","success");
+}
+})();
+</script>
+
+</body>
+</html>
